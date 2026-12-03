@@ -880,6 +880,13 @@ html[data-theme="dark"] body{background:radial-gradient(ellipse at 85% 20%,#162b
 .bot-steps code,.bot-admin-hint code{font-size:11px}
 .bot-admin-hint{font-size:12px;color:var(--muted);margin:4px 0 12px}
 .channel-bot{display:block;font-size:11px;color:var(--muted)}
+.cupom-box{display:flex;flex-direction:column;gap:6px;margin:0 0 14px;padding:12px;border:1px dashed var(--line);border-radius:12px;background:var(--surface)}
+.cupom-box label{font-size:12px;color:var(--muted)}
+.cupom-linha{display:flex;gap:8px}
+.cupom-linha input{flex:1;min-width:0;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);text-transform:uppercase}
+.cupom-linha button,.cupom-tirar{border:0;border-radius:10px;padding:0 14px;min-height:44px;background:var(--flame);color:var(--button-ink);font-weight:700}
+.cupom-ok{flex-direction:row;align-items:center;justify-content:space-between;border-style:solid;border-color:var(--flame);font-size:13px}
+.cupom-tirar{background:transparent;color:var(--flame);border:1px solid var(--line)}
 #manuais-selecao{display:none!important}#manuais-lista input[type="checkbox"]{display:none}
 #manuais-lista .canal-item{padding:9px!important;border-radius:9px!important;min-height:86px;margin-bottom:9px!important}
 #manuais-lista .manual-thumb{width:64px!important;height:64px!important;border-radius:7px!important}
@@ -3007,30 +3014,78 @@ https://..."></textarea>
         el.innerHTML = `<div class="empty-state">Nenhum plano disponível ainda.</div>`;
         return;
       }
-      el.innerHTML = `<p style="font-size:12px;color:var(--muted); margin-bottom:12px;">Status atual: <b style="color:var(--ink)">${escaparHTML(dados.status_atual)}</b></p>`
-        + dados.planos.map(p => `
+      ultimosPlanos = dados;
+      renderizarPlanos();
+    });
+  }
+
+  // ---------- Cupom de compra ----------
+  let ultimosPlanos = null;
+  let cupomAtual = null;   // {codigo, descricao, planos:[{plan_id, preco_final}]}
+  function precoFinalPlano(p) {
+    const comCupom = cupomAtual?.planos?.find(x => Number(x.plan_id) === Number(p.plan_id));
+    return comCupom ? Number(comCupom.preco_final) : Number(p.preco);
+  }
+  function renderizarPlanos() {
+    const el = document.getElementById("pag-conteudo");
+    const dados = ultimosPlanos;
+    if (!dados) return;
+    const caixaCupom = cupomAtual
+      ? `<div class="cupom-box cupom-ok"><span>🎟️ Cupom <b>${escaparHTML(cupomAtual.codigo)}</b> aplicado (${escaparHTML(cupomAtual.descricao)})</span><button type="button" class="cupom-tirar" onclick="tirarCupom()">Tirar</button></div>`
+      : `<div class="cupom-box"><label for="cupom-codigo">Tem um cupom?</label><div class="cupom-linha"><input id="cupom-codigo" type="text" placeholder="Ex.: NATAL20" autocomplete="off" autocapitalize="characters" maxlength="20"><button type="button" onclick="aplicarCupom()">Aplicar</button></div></div>`;
+    el.innerHTML = `<p style="font-size:12px;color:var(--muted); margin-bottom:12px;">Status atual: <b style="color:var(--ink)">${escaparHTML(dados.status_atual)}</b></p>`
+      + caixaCupom
+      + dados.planos.map(p => {
+        const final = precoFinalPlano(p);
+        const precoHtml = final < Number(p.preco)
+          ? `<div class="preco"><s style="color:var(--muted);font-size:12px;font-weight:400">R$${formatarPrecoBR(p.preco)}</s> ${final <= 0 ? "Grátis" : "R$" + formatarPrecoBR(final)}</div>`
+          : `<div class="preco">R$${formatarPrecoBR(p.preco)}</div>`;
+        return `
           <div class="plano-card">
             <div>
               <div class="nome">${escaparHTML(p.nome)}</div>
               <div class="duracao">${Number(p.duracao_dias)} dias</div>
             </div>
             <div style="display:flex; align-items:center; gap:10px;">
-              <div class="preco">R$${formatarPrecoBR(p.preco)}</div>
-              <button onclick="gerarPix(${Number(p.plan_id)})">Pagar</button>
+              ${precoHtml}
+              <button onclick="gerarPix(${Number(p.plan_id)})">${final <= 0 ? "Ativar" : "Pagar"}</button>
             </div>
-          </div>
-        `).join("");
+          </div>`;
+      }).join("");
+  }
+  function aplicarCupom() {
+    const campo = document.getElementById("cupom-codigo");
+    const codigo = (campo?.value || "").trim();
+    if (!codigo) { mostrarToast("pagamento-toast", "Digite o código do cupom.", false); return; }
+    chamarApi("/api/cupom/validar", {codigo}).then(dados => {
+      if (dados.error) { mostrarToast("pagamento-toast", dados.error, false); return; }
+      cupomAtual = dados;
+      mostrarToast("pagamento-toast", `Cupom ${dados.codigo} aplicado!`, true);
+      renderizarPlanos();
     });
+  }
+  function tirarCupom() {
+    cupomAtual = null;
+    renderizarPlanos();
   }
 
   function gerarPix(planId) {
     const el = document.getElementById("pag-conteudo");
     el.innerHTML = `<div class="empty-state">⏳ Gerando PIX...</div>`;
-    chamarApi("/api/pagamento/gerar", {plan_id: planId}, 30000).then(dados => {
+    const corpo = {plan_id: planId};
+    if (cupomAtual) corpo.cupom = cupomAtual.codigo;
+    chamarApi("/api/pagamento/gerar", corpo, 30000).then(dados => {
       if (dados.error) {
         el.innerHTML = `<div class="empty-state">${escaparHTML(dados.error)}</div><button class="save-btn" onclick="iniciarTelaPagamento()">Voltar</button>`;
         return;
       }
+      if (dados.ativado) {
+        cupomAtual = null;
+        el.innerHTML = `<div class="status-badge working">✅ Plano ${escaparHTML(dados.plano || "")} ativado com o cupom!</div><p style="font-size:13px;color:var(--muted);margin-top:10px">Válido até <b style="color:var(--ink)">${escaparHTML(dados.validade || "")}</b>.</p>`;
+        carregarDashboard();
+        return;
+      }
+      cupomAtual = null;
       const qrPix = dadosImagemSegura(dados.qr_base64);
       el.innerHTML = `
         ${qrPix ? `<div class="qr-wrap"><img src="${qrPix}" alt="QR Code PIX"></div>` : ""}
